@@ -1,0 +1,560 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Bond Unit Calculator</title>
+    <script src="https://cdn.tailwindcss.com"></script>
+    <script src="https://cdn.jsdelivr.net/npm/chart.js"></script>
+    <style>
+        :root {
+            --peach: #ffccb3;
+            --light-grey: #eeeeee;
+        }
+        .bg-peach { background-color: var(--peach); }
+        .btn-gradient {
+            background: linear-gradient(90deg, #e08452, #c95b25);
+            color: white;
+            border: 2px solid white;
+        }
+    </style>
+</head>
+<body id="theme" class="bg-white text-black min-h-screen flex flex-col items-center p-6 transition-colors duration-500">
+    <header class="max-w-3xl w-full mb-6 text-center">
+        <h1 class="text-3xl font-bold mb-2 text-black">Bond Unit Value (BUV) Calculator</h1>
+        <p class="text-sm text-gray-700">Estimate emotional safety through contact and isolation metrics.</p>
+    </header>
+    
+    <main class="bg-peach shadow-md rounded-xl p-6 w-full max-w-3xl">
+        <div class="grid grid-cols-1 md:grid-cols-2 gap-4 mb-6">
+            <!-- Days Since Separation -->
+            <div>
+                <label for="days" class="block font-medium mb-1">Days Since Separation</label>
+                <input id="days" type="number" min="0" max="3650" step="1" value="0" class="w-full border rounded px-3 py-2 bg-white text-black">
+            </div>
+            
+            <!-- PSIT Factors -->
+            <div>
+                <label for="fear" class="block font-medium mb-1">Fear Conditioning</label>
+                <select id="fear" class="w-full border rounded px-3 py-2 bg-white text-black">
+                    <option value="0">No</option>
+                    <option value="1">Yes</option>
+                </select>
+            </div>
+            
+            <div>
+                <label for="smear" class="block font-medium mb-1">Slander / Smearing</label>
+                <select id="smear" class="w-full border rounded px-3 py-2 bg-white text-black">
+                    <option value="0">No</option>
+                    <option value="1">Yes</option>
+                </select>
+            </div>
+            
+            <div>
+                <label for="obstruct" class="block font-medium mb-1">Contact Obstruction</label>
+                <select id="obstruct" class="w-full border rounded px-3 py-2 bg-white text-black">
+                    <option value="0">No</option>
+                    <option value="1">Yes</option>
+                </select>
+            </div>
+            
+            <!-- Contact Inputs -->
+            <div>
+                <label for="sms" class="block font-medium mb-1">SMS Messages per Week</label>
+                <input id="sms" type="number" min="0" max="100" value="0" class="w-full border rounded px-3 py-2 bg-white text-black">
+            </div>
+            
+            <div>
+                <label for="calls" class="block font-medium mb-1">Phone Calls per Week</label>
+                <input id="calls" type="number" min="0" max="100" value="0" class="w-full border rounded px-3 py-2 bg-white text-black">
+            </div>
+            
+            <div>
+                <label for="visits" class="block font-medium mb-1">In-person Visits per Month</label>
+                <input id="visits" type="number" min="0" max="30" value="0" class="w-full border rounded px-3 py-2 bg-white text-black">
+            </div>
+            
+            <div>
+                <label for="video" class="block font-medium mb-1">Video Calls per Month</label>
+                <input id="video" type="number" min="0" max="30" value="0" class="w-full border rounded px-3 py-2 bg-white text-black">
+            </div>
+        </div>
+        
+        <button id="calcBtn" class="btn-gradient font-semibold px-4 py-2 rounded w-full md:w-auto">Calculate BUV</button>
+        
+        <section id="results" class="mt-8 hidden">
+            <h2 class="text-xl font-semibold mb-3 text-black">Estimated Bond Unit Value (BUV)</h2>
+            <p class="text-lg font-bold" id="buvResult"></p>
+            <p class="text-sm text-gray-700" id="daysRemaining"></p>
+            <p class="text-sm text-gray-700 mt-2" id="psitWindow"></p>
+            
+            <div id="repairPlan" class="mt-4 text-sm text-gray-800"></div>
+            
+            <div class="mt-6">
+                <canvas id="buvChart" width="400" height="240" style="background-color:#f8f6f2;"></canvas>
+            </div>
+            
+            <details class="mt-3 text-xs text-gray-700">
+                <summary class="cursor-pointer">Diagnostics</summary>
+                <pre id="debug" class="whitespace-pre-wrap mt-2 p-2 bg-gray-100 rounded"></pre>
+            </details>
+        </section>
+    </main>
+
+    <footer class="text-xs text-gray-600 mt-6 max-w-3xl text-center">
+        PSIT = Separation + Fear + Smearing + Obstruction. BUV represents child emotional safety score.
+    </footer>
+
+    <script>
+        // ===== CONSTANTS =====
+        const BUV_START = 100;
+        const BASE_DECAY_PER_DAY = 0.1;
+        const PSIT_HORIZON = 120; // Risk window (judge clock)
+        
+        const PSIT_FACTORS = {
+            fear: 0.20,
+            smear: 0.15,
+            obstruct: 0.25
+        };
+        
+        const CONTACT_VALUES = {
+            sms: 0.5 * 4.3,      // 2.15 per +1 SMS/week
+            calls: 2.0 * 4.3,    // 8.60 per +1 call/week
+            video: 2.5,          // per +1 video/month
+            visits: 3.0          // per +1 visit/month
+        };
+        
+        const MAX_LIMITS = {
+            sms: 100,
+            calls: 100,
+            video: 30,
+            visits: 30
+        };
+        
+        const MONTH_TO_DAY_DIVISOR = 30.5;
+        
+        // ===== CHART INITIALIZATION =====
+        const ctx = document.getElementById('buvChart').getContext('2d');
+        let buvChart = new Chart(ctx, {
+            type: 'line',
+            data: {
+                labels: [],
+                datasets: [
+                    {
+                        label: 'Current Path',
+                        data: [],
+                        borderColor: '#4682b4',
+                        backgroundColor: 'rgba(70,130,180,0.15)',
+                        borderWidth: 2,
+                        tension: 0.25,
+                        fill: true,
+                        pointRadius: 0
+                    },
+                    {
+                        label: 'Urgent 14-Day Repair Plan',
+                        data: [],
+                        borderColor: '#c62828',
+                        backgroundColor: 'rgba(198,40,40,0.15)',
+                        borderWidth: 2,
+                        tension: 0.25,
+                        fill: true,
+                        pointRadius: 0
+                    },
+                    {
+                        label: 'Stability Plan',
+                        data: [],
+                        borderColor: '#2e7d32',
+                        backgroundColor: 'rgba(46,125,50,0.15)',
+                        borderWidth: 2,
+                        tension: 0.25,
+                        fill: true,
+                        pointRadius: 0
+                    }
+                ]
+            },
+            options: {
+                animation: { duration: 0 },
+                scales: {
+                    y: {
+                        min: -100,
+                        max: 120,
+                        title: {
+                            display: true,
+                            text: 'BUV Score'
+                        }
+                    },
+                    x: {
+                        grid: { color: '#eee' },
+                        title: {
+                            display: true,
+                            text: 'Days'
+                        }
+                    }
+                },
+                plugins: {
+                    legend: {
+                        labels: { color: '#000' }
+                    }
+                }
+            }
+        });
+        
+        // ===== CORE CALCULATION FUNCTIONS =====
+        
+        /**
+         * Clamp a value between min and max
+         */
+        function clamp(value, min, max) {
+            return Math.max(min, Math.min(max, value));
+        }
+        
+        /**
+         * Calculate PSIT decay rate (Rule A)
+         */
+        function calculateDecayRate(fear, smear, obstruct) {
+            let decayRate = BASE_DECAY_PER_DAY;
+            if (fear) decayRate += PSIT_FACTORS.fear;
+            if (smear) decayRate += PSIT_FACTORS.smear;
+            if (obstruct) decayRate += PSIT_FACTORS.obstruct;
+            return decayRate;
+        }
+        
+        /**
+         * Calculate total contact per month (Rule B)
+         */
+        function calculateTotalContactPerMonth(sms, calls, video, visits) {
+            return (sms * CONTACT_VALUES.sms) +
+                   (calls * CONTACT_VALUES.calls) +
+                   (video * CONTACT_VALUES.video) +
+                   (visits * CONTACT_VALUES.visits);
+        }
+        
+        /**
+         * Calculate contact per day (Rule C)
+         */
+        function calculateContactPerDay(totalContactPerMonth) {
+            return totalContactPerMonth / MONTH_TO_DAY_DIVISOR;
+        }
+        
+        /**
+         * Calculate net daily slope (Rule D)
+         */
+        function calculateNetSlope(contactPerDay, decayRate) {
+            return contactPerDay - decayRate;
+        }
+        
+        /**
+         * Calculate current BUV (Rule E)
+         */
+        function calculateCurrentBUV(days, netSlope) {
+            const buvRaw = BUV_START + (days * netSlope);
+            return clamp(buvRaw, -100, 120);
+        }
+        
+        /**
+         * Calculate days until zero BUV (Rule F)
+         */
+        function calculateDaysToZero(displayScore, netSlope) {
+            if (displayScore <= 0) return 0;
+            if (netSlope >= 0) return null; // Not expected to reach zero
+            return Math.ceil(displayScore / (-netSlope));
+        }
+        
+        /**
+         * Calculate PSIT window indicator (Rule G)
+         */
+        function calculatePSITWindow(days) {
+            const psitRemaining = Math.max(0, PSIT_HORIZON - Math.min(days, PSIT_HORIZON));
+            
+            if (days >= PSIT_HORIZON) {
+                return "PSIT risk window: Closed (120+ days)";
+            } else {
+                return `PSIT risk window: ${psitRemaining} days remaining (of 120)`;
+            }
+        }
+        
+        /**
+         * Generate repair plan (unchanged from working version)
+         */
+        function computePlan(currentContacts, displayScore, decayRate, horizonDays, urgent = false) {
+            // Calculate current monthly contact
+            const currentMonthlyContact = 
+                (currentContacts.sms * CONTACT_VALUES.sms) +
+                (currentContacts.calls * CONTACT_VALUES.calls) +
+                (currentContacts.visits * CONTACT_VALUES.visits) +
+                (currentContacts.video * CONTACT_VALUES.video);
+            
+            const currentContactPerDay = currentMonthlyContact / MONTH_TO_DAY_DIVISOR;
+            let currentSlope = currentContactPerDay - decayRate;
+            
+            // Sort contact types by value per day (highest first)
+            const contactItems = [
+                { key: 'visits', unitPerDay: CONTACT_VALUES.visits / MONTH_TO_DAY_DIVISOR },
+                { key: 'video', unitPerDay: CONTACT_VALUES.video / MONTH_TO_DAY_DIVISOR },
+                { key: 'calls', unitPerDay: CONTACT_VALUES.calls / MONTH_TO_DAY_DIVISOR },
+                { key: 'sms', unitPerDay: CONTACT_VALUES.sms / MONTH_TO_DAY_DIVISOR }
+            ].sort((a, b) => b.unitPerDay - a.unitPerDay);
+            
+            const add = { sms: 0, calls: 0, visits: 0, video: 0 };
+            const canAdd = (key) => (currentContacts[key] || 0) + (add[key] || 0) + 1 <= (MAX_LIMITS[key] || 999);
+            
+            let guard = 0;
+            let idx = 0;
+            const target = 100;
+            
+            // Greedy algorithm to add contacts until target is reached
+            const reachesTarget = () => (displayScore + horizonDays * currentSlope >= target);
+            
+            while ((!reachesTarget()) && guard < 5000) {
+                const item = contactItems[idx % contactItems.length];
+                if (canAdd(item.key)) {
+                    add[item.key] += 1;
+                    currentSlope += item.unitPerDay;
+                }
+                idx++;
+                guard++;
+            }
+            
+            // Calculate added contact per day
+            const addPerDay = (
+                (add.sms * CONTACT_VALUES.sms) +
+                (add.calls * CONTACT_VALUES.calls) +
+                (add.visits * CONTACT_VALUES.visits) +
+                (add.video * CONTACT_VALUES.video)
+            ) / MONTH_TO_DAY_DIVISOR;
+            
+            // Calculate days to reach 100
+            let daysTo100 = null;
+            if (currentSlope > 0 && displayScore < 100) {
+                daysTo100 = Math.ceil((100 - displayScore) / currentSlope);
+            } else if (displayScore >= 100) {
+                daysTo100 = 0;
+            }
+            
+            const reaches100 = (displayScore + horizonDays * currentSlope >= 100);
+            
+            return {
+                add,
+                addPerDay,
+                slope: currentSlope,
+                reaches100,
+                daysTo100,
+                urgent
+            };
+        }
+        
+        /**
+         * Format plan as bullet points
+         */
+        function planBullets(plan) {
+            const bullets = [
+                plan.add.sms ? `+${plan.add.sms} SMS per week` : null,
+                plan.add.calls ? `+${plan.add.calls} Phone Call${plan.add.calls > 1 ? 's' : ''} per week` : null,
+                plan.add.visits ? `+${plan.add.visits} Visit${plan.add.visits > 1 ? 's' : ''} per month` : null,
+                plan.add.video ? `+${plan.add.video} Video Call${plan.add.video > 1 ? 's' : ''} per month` : null
+            ].filter(Boolean);
+            
+            return bullets.length > 0 ? bullets.join('<br>') : 'No additional contact needed';
+        }
+        
+        // ===== EVENT HANDLER =====
+        document.getElementById('calcBtn').addEventListener('click', () => {
+            // Get input values
+            const days = +document.getElementById('days').value || 0;
+            const fear = +document.getElementById('fear').value;
+            const smear = +document.getElementById('smear').value;
+            const obstruct = +document.getElementById('obstruct').value;
+            const sms = +document.getElementById('sms').value || 0;
+            const calls = +document.getElementById('calls').value || 0;
+            const visits = +document.getElementById('visits').value || 0;
+            const video = +document.getElementById('video').value || 0;
+            
+            // ===== CALCULATIONS =====
+            
+            // Rule A: PSIT decay rate
+            const decayRate = calculateDecayRate(fear, smear, obstruct);
+            
+            // Rule B: Total contact per month
+            const totalContactPerMonth = calculateTotalContactPerMonth(sms, calls, video, visits);
+            
+            // Rule C: Contact per day
+            const contactPerDay = calculateContactPerDay(totalContactPerMonth);
+            
+            // Rule D: Net daily slope
+            const netSlope = calculateNetSlope(contactPerDay, decayRate);
+            
+            // Rule E: Current BUV
+            const displayScore = calculateCurrentBUV(days, netSlope);
+            
+            // Rule F: Days until zero BUV
+            const daysToZero = calculateDaysToZero(displayScore, netSlope);
+            
+            // Rule G: PSIT window indicator
+            const psitWindowText = calculatePSITWindow(days);
+            
+            // Determine status
+            let statusText = '';
+            if (displayScore >= 75) {
+                statusText = 'Safe (75-100)';
+            } else if (displayScore >= 40) {
+                statusText = 'At-Risk (40-74)';
+            } else if (displayScore >= 0) {
+                statusText = 'Critical (0-39)';
+            } else {
+                statusText = 'Severely Damaged (< 0)';
+            }
+            
+            // ===== DISPLAY RESULTS =====
+            
+            // Display BUV result
+            document.getElementById('buvResult').innerHTML = 
+                `<strong>Current Bond Score:</strong> ${displayScore.toFixed(2)} / 100 &nbsp; <span class="text-blue-700">${statusText}</span>`;
+            
+            // Display days remaining
+            let daysRemainingText = '';
+            if (daysToZero === null) {
+                daysRemainingText = 'Not expected to reach 0 BUV (positive or zero slope)';
+            } else if (daysToZero === 0) {
+                daysRemainingText = 'BUV has already reached 0 or below';
+            } else {
+                daysRemainingText = `Estimated days remaining until 0 BUV: ${daysToZero} days`;
+            }
+            document.getElementById('daysRemaining').textContent = daysRemainingText;
+            
+            // Display PSIT window
+            document.getElementById('psitWindow').textContent = psitWindowText;
+            
+            // ===== GENERATE REPAIR PLANS =====
+            
+            const currentContacts = { sms, calls, visits, video };
+            
+            // Urgent plan (30-day horizon)
+            const urgentPlan = computePlan(currentContacts, displayScore, decayRate, 30, true);
+            
+            // Stability plan (240-day horizon)
+            const stabilityPlan = computePlan(currentContacts, displayScore, decayRate, 240, false);
+            
+            // Format plan summary
+            let planSummary = '<strong>Urgent 14-Day Repair Plan (30-day horizon):</strong><br>' + 
+                            planBullets(urgentPlan) + '<br>';
+            
+            if (urgentPlan.daysTo100 !== null) {
+                planSummary += `<em>Projected to reach 100 in ~${urgentPlan.daysTo100} days</em>.<br>`;
+            }
+            if (!urgentPlan.reaches100) {
+                planSummary += '<span class="text-red-700"><strong>Note:</strong> May not reach 100 within 30 days.</span><br>';
+            }
+            
+            planSummary += '<br><strong>Stability Plan (long-term 240-day horizon):</strong><br>' + 
+                          planBullets(stabilityPlan) + '<br>';
+            
+            if (stabilityPlan.daysTo100 !== null) {
+                planSummary += `<em>Projected to reach 100 in ~${stabilityPlan.daysTo100} days</em>.<br>`;
+            }
+            if (!stabilityPlan.reaches100) {
+                planSummary += '<span class="text-red-700"><strong>Note:</strong> May not reach 100 within 240 days.</span>';
+            }
+            
+            document.getElementById('repairPlan').innerHTML = planSummary;
+            
+            // ===== UPDATE CHART =====
+            
+            const horizon = 240;
+            const step = 15;
+            const labels = [];
+            const currentPath = [];
+            const urgentPath = [];
+            const stablePath = [];
+            
+            // Calculate slopes for each plan
+            const slopeUrgent = netSlope + urgentPlan.addPerDay;
+            const slopeStable = netSlope + stabilityPlan.addPerDay;
+            
+            // Generate data points
+            for (let d = 0; d <= horizon; d += step) {
+                labels.push(`Day ${d}`);
+                
+                // Current path
+                const valCurrent = displayScore + d * netSlope;
+                
+                // Urgent plan path (capped at 100)
+                let valUrgent = displayScore + d * slopeUrgent;
+                if (valUrgent > 100) valUrgent = 100;
+                
+                // Stability plan path (capped at 100)
+                let valStable = displayScore + d * slopeStable;
+                if (valStable > 100) valStable = 100;
+                
+                // Clamp all values to display range
+                currentPath.push(clamp(valCurrent, -100, 120));
+                urgentPath.push(clamp(valUrgent, -100, 120));
+                stablePath.push(clamp(valStable, -100, 120));
+            }
+            
+            // Update chart
+            buvChart.data.labels = labels;
+            buvChart.data.datasets[0].data = currentPath;
+            buvChart.data.datasets[1].data = urgentPath;
+            buvChart.data.datasets[2].data = stablePath;
+            buvChart.update();
+            
+            // ===== DEBUG OUTPUT =====
+            
+            const debugInfo = {
+                inputs: {
+                    days,
+                    fear: fear ? 'Yes' : 'No',
+                    smear: smear ? 'Yes' : 'No',
+                    obstruct: obstruct ? 'Yes' : 'No',
+                    sms_per_week: sms,
+                    calls_per_week: calls,
+                    visits_per_month: visits,
+                    video_per_month: video
+                },
+                calculations: {
+                    decayRate: decayRate.toFixed(3),
+                    totalContactPerMonth: totalContactPerMonth.toFixed(2),
+                    contactPerDay: contactPerDay.toFixed(3),
+                    netSlope: netSlope.toFixed(3),
+                    currentBUV: displayScore.toFixed(2),
+                    daysToZero: daysToZero !== null ? daysToZero : 'N/A (not declining)',
+                    psitWindow: psitWindowText
+                },
+                urgentPlan: {
+                    additionalContacts: urgentPlan.add,
+                    addPerDay: urgentPlan.addPerDay.toFixed(3),
+                    newSlope: slopeUrgent.toFixed(3),
+                    reaches100: urgentPlan.reaches100,
+                    daysTo100: urgentPlan.daysTo100
+                },
+                stabilityPlan: {
+                    additionalContacts: stabilityPlan.add,
+                    addPerDay: stabilityPlan.addPerDay.toFixed(3),
+                    newSlope: slopeStable.toFixed(3),
+                    reaches100: stabilityPlan.reaches100,
+                    daysTo100: stabilityPlan.daysTo100
+                }
+            };
+            
+            document.getElementById('debug').textContent = JSON.stringify(debugInfo, null, 2);
+            
+            // Show results section
+            document.getElementById('results').classList.remove('hidden');
+        });
+        
+        // Initialize with a sample calculation
+        document.addEventListener('DOMContentLoaded', () => {
+            // Set some sample values for demonstration
+            document.getElementById('days').value = '30';
+            document.getElementById('fear').value = '1';
+            document.getElementById('sms').value = '5';
+            document.getElementById('calls').value = '2';
+            
+            // Trigger calculation
+            setTimeout(() => {
+                document.getElementById('calcBtn').click();
+            }, 500);
+        });
+    </script>
+</body>
+</html>
